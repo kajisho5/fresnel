@@ -1,6 +1,7 @@
 # Publishes fresnel-icon (CLI) and fresnel-mcp (MCP server) to npm with provenance.
 # Runs on version tags (v0.1.0 …) and by hand (Actions → npm → Run workflow, from the GitHub app too).
-# Needs the NPM_TOKEN secret: an npm granular access token with read and write access to packages.
+# Authenticates by npm trusted publishing (no stored npm token): each package's npm settings trust
+# this repository's npm.yml (a tag push or a manual run) and release.yml (which calls this file).
 name: npm
 
 on:
@@ -16,9 +17,6 @@ on:
       tag:
         type: string
         required: true
-    secrets:
-      NPM_TOKEN:
-        required: false
 
 permissions:
   contents: read
@@ -31,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # npm provenance
+      id-token: write   # npm trusted publishing and provenance
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,7 +37,7 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24   # its bundled npm (11.5.1+) does the trusted-publishing OIDC exchange
           cache: pnpm
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
@@ -61,20 +59,14 @@ jobs:
           npm install "$out"/fresnel-icon-*.tgz "$out"/fresnel-mcp-*.tgz
           npx fresnel --version
           npx fresnel-mcp --version
+      # npm publishes the tarballs pnpm packed above (workspace: versions already resolved), so the
+      # npm CLI, which does the trusted-publishing exchange, is the one that publishes.
       - name: Publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            msg="NPM_TOKEN is not set. Add it in Settings → Secrets and variables → Actions, then run this workflow by hand with the tag."
-            # a tag push without the token only warns; a manual run fails so the problem is visible
-            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then echo "::error::$msg"; exit 1; fi
-            echo "::warning::$msg"; exit 0
-          fi
           for p in packages/cli packages/mcp; do
             name=$(node -p "require('./$p/package.json').name"); v=$(node -p "require('./$p/package.json').version")
             if npm view "$name@$v" version > /dev/null 2>&1; then echo "$name@$v is already on npm"; continue; fi
-            (cd "$p" && pnpm publish --access public --provenance --no-git-checks)
+            npm publish "$RUNNER_TEMP/pack/$name-$v.tgz" --access public --provenance
           done
 
